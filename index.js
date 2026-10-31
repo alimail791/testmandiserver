@@ -118,7 +118,9 @@ async function issueSession(user) {
   const freshTokens = user.role === "buyer"
     ? [newEntry]
     : [...(user.refreshTokens || []).filter((t) => t.expiresAt > Date.now()), newEntry];
-  await db.users.updateOne({ id: user.id }, { $set: { refreshTokens: freshTokens, lastActiveAt: Date.now() } });
+  const now = Date.now();
+  // firstLoginAt: the WhatsApp bot sends its one-time "verify your email / phone" alert after this.
+  await db.users.updateOne({ id: user.id }, { $set: { refreshTokens: freshTokens, lastActiveAt: now, ...(user.firstLoginAt ? {} : { firstLoginAt: now }) } });
   return { token: signAccessToken(user), refreshToken: token };
 }
 
