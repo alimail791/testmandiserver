@@ -11,6 +11,7 @@ import { initDB, getCollections } from "./db.js";
 import { registerResourceRoutes, registerTestCoverRoutes, ratingBreakdown } from "./resources.js";
 import { registerFollowRoutes } from "./follow.js";
 import { registerBlogRoutes } from "./blog.js";
+import { registerPartnerRoutes } from "./partner.js";
 
 const mongoDb = await initDB();
 const db = getCollections(mongoDb); // db.users, db.tests, db.meta, etc — real MongoDB collections
@@ -654,7 +655,7 @@ async function buildPublicTestList() {
         topics: { $setUnion: [[], { $ifNull: ["$questions.topic", []] }] },
       },
     },
-    { $project: { _id: 0, questions: 0 } },
+    { $project: { _id: 0, questions: 0, partnerRef: 0 } },
   ], { allowDiskUse: true }).toArray();
   return rows.map(({ coverKey, ...t }) => ({ ...t, hasCover: !!coverKey, topics: (t.topics || []).map((x) => (typeof x === "string" ? x.trim() : "")).filter(Boolean) }));
 }
@@ -835,6 +836,15 @@ const followRoutes = registerFollowRoutes(app, {
   db, auth, requireRole, sendPlainEmail, unsubSig, sellerDisplayName,
   publicAppUrl: PUBLIC_APP_URL,
   publicApiUrl: process.env.PUBLIC_API_URL || "https://testmandiserver-production.up.railway.app",
+});
+
+/* ------------------------------------------------------------------ */
+/* Raise network: ClassCoach tutors sell tests here — see partner.js    */
+/* ------------------------------------------------------------------ */
+registerPartnerRoutes(app, {
+  db, hashToken, sendEmail, publicAppUrl: PUBLIC_APP_URL, sellerDisplayName, generateReferralCode,
+  notifyAdminOfRegistration, refreshTestList,
+  onPublished: (test) => followRoutes.notifyFollowers(test.sellerEmail, { ...test, kind: "test" }),
 });
 
 /* ------------------------------------------------------------------ */
