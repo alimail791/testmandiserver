@@ -704,6 +704,38 @@ app.get("/api/tests", async (req, res) => {
   }
 });
 
+// Free sample questions shown on a test's public page (SEO + buyer trust).
+// Only for the official TestMandi catalogue (seller "Raise"): other sellers
+// never agreed to give questions away, so their tests return an empty list.
+// Just the first few questions, with answer and explanation, so the page has
+// real, unique content without exposing the rest of the paid test.
+const SAMPLE_SELLERS = new Set(["raiseacademy999@gmail.com"]);
+const SAMPLE_COUNT = 3;
+app.get("/api/tests/:id/sample", async (req, res) => {
+  try {
+    const test = await db.tests.findOne(
+      { id: req.params.id },
+      { projection: { _id: 0, sellerEmail: 1, questions: { $slice: SAMPLE_COUNT } } },
+    );
+    if (!test) return res.status(404).json({ error: "Test not found." });
+    res.set("Cache-Control", "public, max-age=3600");
+    if (!SAMPLE_SELLERS.has(test.sellerEmail)) return res.json({ questions: [] });
+    const questions = (test.questions || []).slice(0, SAMPLE_COUNT)
+      .filter((q) => q && q.text && Array.isArray(q.options))
+      .map((q) => ({
+        text: q.text,
+        options: q.options,
+        correct: Number.isInteger(q.correct) ? q.correct : null,
+        explanation: q.explanation || "",
+        topic: q.topic || "",
+      }));
+    res.json({ questions });
+  } catch (err) {
+    console.error("Sample questions failed:", err.message);
+    res.status(500).json({ error: "Couldn't load sample questions." });
+  }
+});
+
 // The real questions — including the correct-answer index and explanation —
 // for one test. Unlike GET /api/tests (public, answers stripped), this is
 // gated behind actually having access: a buyer who purchased it (directly,
