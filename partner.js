@@ -5,7 +5,8 @@
 // NETWORK_API_KEY (24+ characters); without it these routes are switched off.
 //   POST /api/partner/seller          find or open the seller account for a verified email
 //   POST /api/partner/tests           publish or update a test (keyed by the partner's own test id)
-//   GET  /api/partner/seller-summary  that seller's partner-published tests with sales
+//   POST /api/partner/resources       list or update a printable PDF (paper, bundle) as a teaching resource
+//   GET  /api/partner/seller-summary  that seller's partner-published tests and resources with sales
 //
 // A new seller gets a "set your password" email so they can log in to testmandi.in
 // later to see sales and withdraw earnings. Sellers keep the normal seller share.
@@ -17,7 +18,7 @@ const isEmail = (s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s);
 const SOURCES = new Set(["classcoach", "yneet", "vasulbook"]);
 const SET_PASSWORD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-export function registerPartnerRoutes(app, { db, hashToken, sendEmail, publicAppUrl, sellerDisplayName, generateReferralCode, notifyAdminOfRegistration, refreshTestList, onPublished }) {
+export function registerPartnerRoutes(app, { db, hashToken, sendEmail, publicAppUrl, sellerDisplayName, generateReferralCode, notifyAdminOfRegistration, refreshTestList, onPublished, savePartnerResource }) {
   function networkAuth(req, res, next) {
     const k = process.env.NETWORK_API_KEY || "";
     if (k.length < 24) return res.status(503).json({ error: "Partner link is not set up." });
@@ -124,6 +125,36 @@ export function registerPartnerRoutes(app, { db, hashToken, sendEmail, publicApp
     res.json({ created: !existing, test: { id: test.id, title: test.title, price: test.price, questionCount: questions.length }, url: `${publicAppUrl}/tests/${test.id}` });
   }));
 
+  // ---- list / update a teaching resource (PDF sent as base64) ----
+  app.post("/api/partner/resources", networkAuth, wrap(async (req, res) => {
+    const b = req.body || {};
+    const sellerEmail = clean(b.sellerEmail).toLowerCase();
+    const seller = await db.users.findOne({ email: sellerEmail, role: "seller" });
+    if (!seller) return res.status(404).json({ error: "Open the seller account first." });
+    const ref = clean(b.ref, 80);
+    if (!/^[\w:.-]{1,80}$/.test(ref)) return res.status(400).json({ error: "A resource reference is needed." });
+    const buf = (s) => (s ? Buffer.from(String(s), "base64") : null);
+    try {
+      const out = await savePartnerResource({
+        seller,
+        partnerRef: `${req.partner}:${ref}`,
+        fields: {
+          title: clean(b.title, 140), description: clean(b.description, 4000), resourceType: clean(b.resourceType, 40), grade: clean(b.grade, 40),
+          subject: clean(b.subject, 60), category: clean(b.category, 60), language: clean(b.language, 20) || "English",
+          tags: Array.isArray(b.tags) ? b.tags.map((t) => clean(t, 30)) : [], pages: b.pages, price: b.price, fileName: clean(b.fileName, 120),
+        },
+        pdf: buf(b.pdfBase64),
+        cover: buf(b.coverBase64),
+        previews: (Array.isArray(b.previewsBase64) ? b.previewsBase64 : []).slice(0, 4).map(buf),
+      });
+      const slug = out.resource.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60);
+      res.json({ ...out, url: `${publicAppUrl}/resources/${out.resource.id}/${slug}` });
+    } catch (e) {
+      if (e.status) return res.status(e.status).json({ error: e.message });
+      throw e;
+    }
+  }));
+
   // ---- seller summary ----
   app.get("/api/partner/seller-summary", networkAuth, wrap(async (req, res) => {
     const sellerEmail = clean(req.query.email).toLowerCase();
@@ -134,6 +165,11 @@ export function registerPartnerRoutes(app, { db, hashToken, sendEmail, publicApp
       const sales = await db.purchases.find({ testId: t.id }).toArray();
       return { id: t.id, ref: t.partnerRef.slice(req.partner.length + 1), title: t.title, price: t.price, unitsSold: sales.length, gross: sales.reduce((s, p) => s + (p.price || 0), 0), url: `${publicAppUrl}/tests/${t.id}` };
     }));
-    res.json({ seller: { email: sellerEmail, name: sellerDisplayName(seller) }, tests: out });
+    const resources = await db.resources.find({ sellerEmail, partnerRef: { $regex: `^${req.partner}:` }, status: { $ne: "removed" } }).toArray();
+    const resOut = await Promise.all(resources.map(async (r) => {
+      const sales = await db.resourcePurchases.find({ resourceId: r.id }).toArray();
+      return { id: r.id, ref: r.partnerRef.slice(req.partner.length + 1), title: r.title, price: r.price, unitsSold: sales.length, gross: sales.reduce((s, p) => s + (p.price || 0), 0), url: `${publicAppUrl}/resources/${r.id}` };
+    }));
+    res.json({ seller: { email: sellerEmail, name: sellerDisplayName(seller) }, tests: out, resources: resOut });
   }));
 }

@@ -851,7 +851,7 @@ app.get("/api/tests/:id/reviews", async (req, res) => {
 /* ------------------------------------------------------------------ */
 registerTestCoverRoutes(app, { db, auth, requireRole, onTestChanged: () => refreshTestList().catch(() => {}) });
 
-registerResourceRoutes(app, {
+const resourceRoutes = registerResourceRoutes(app, {
   db, auth, requireRole, sellerDisplayName,
   onPublished: (resource) => { followRoutes.notifyFollowers(resource.sellerEmail, { ...resource, kind: "resource" }); },
 });
@@ -877,6 +877,7 @@ registerPartnerRoutes(app, {
   db, hashToken, sendEmail, publicAppUrl: PUBLIC_APP_URL, sellerDisplayName, generateReferralCode,
   notifyAdminOfRegistration, refreshTestList,
   onPublished: (test) => followRoutes.notifyFollowers(test.sellerEmail, { ...test, kind: "test" }),
+  savePartnerResource: resourceRoutes.savePartnerResource,
 });
 
 /* ------------------------------------------------------------------ */

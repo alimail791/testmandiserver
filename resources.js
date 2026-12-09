@@ -91,7 +91,7 @@ function safeFileName(name) {
 // What anyone can see. Storage keys never leave the server.
 export function publicResource(r) {
   if (!r) return null;
-  const { _id, fileKey, coverKey, previewKeys, ...rest } = r;
+  const { _id, fileKey, coverKey, previewKeys, partnerRef, ...rest } = r;
   return { ...rest, hasCover: !!coverKey, previewCount: (previewKeys || []).length };
 }
 
@@ -351,7 +351,73 @@ export function registerResourceRoutes(app, { db, auth, requireRole, sellerDispl
     res.json({ breakdown, reviews: reviews.map((r) => ({ buyerName: r.buyerName, value: r.value, text: r.text, ts: r.ts })) });
   });
 
-  return { invalidate };
+  // Partner sites (ClassCoach) list a printable paper or bundle for one of
+  // their teachers: partner.js calls this. Keyed by (seller, partnerRef), so
+  // sending the same ref again replaces the file and details (e.g. a bundle
+  // that has grown). Files arrive as Buffers; only PDFs are accepted.
+  async function savePartnerResource({ seller, partnerRef, fields, pdf, cover, previews = [] }) {
+    if (!storageEnabled) { const e = new Error("Resource uploads aren't switched on on TestMandi."); e.status = 503; throw e; }
+    const fail = (msg) => { const e = new Error(msg); e.status = 400; throw e; };
+    if (!Buffer.isBuffer(pdf) || pdf.length < 500 || pdf.subarray(0, 5).toString() !== "%PDF-") fail("The file must be a PDF.");
+    if (pdf.length > MAX_FILE_BYTES) fail("The PDF is too large (50 MB limit).");
+    const imgType = (buf) => (buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) ? "png" : buf[0] === 0xff && buf[1] === 0xd8 ? "jpg" : null);
+    for (const img of [cover, ...previews].filter(Boolean)) {
+      if (!imgType(img)) fail("Cover and preview images must be PNG or JPG.");
+      if (img.length > MAX_IMAGE_BYTES) fail("Each image must be under 3 MB.");
+    }
+    const tax = await getTaxonomy();
+    if (!tax.types.includes(fields.resourceType)) fail("Unknown resource type.");
+    if (!tax.grades.includes(fields.grade)) fail("Unknown class level.");
+    if (fields.language && !RESOURCE_LANGUAGES.includes(fields.language)) fail("Unknown language.");
+    const price = Math.round(Number(fields.price));
+    if (!(price >= 0 && price <= 10000)) fail("Price must be between ₹0 and ₹10,000.");
+    const title = String(fields.title || "").trim().slice(0, 140);
+    if (!title) fail("Add a title.");
+
+    const existing = await db.resources.findOne({ sellerEmail: seller.email, partnerRef });
+    const id = existing ? existing.id : "r_" + Date.now() + Math.random().toString(16).slice(2, 6);
+    const v = Date.now(); // new keys on every upload, so nobody gets a stale file
+    const fileKey = `resources/${id}/file-${v}.pdf`;
+    await putObject(fileKey, pdf, "application/pdf");
+    let coverKey = existing?.coverKey || null;
+    if (cover) { coverKey = `resources/${id}/cover-${v}.${imgType(cover)}`; await putObject(coverKey, cover, imgType(cover) === "png" ? "image/png" : "image/jpeg"); }
+    let previewKeys = existing?.previewKeys || [];
+    if (previews.length) {
+      previewKeys = [];
+      for (let i = 0; i < Math.min(previews.length, MAX_PREVIEWS); i++) {
+        const k = `resources/${id}/preview-${v}-${i}.${imgType(previews[i])}`;
+        await putObject(k, previews[i], imgType(previews[i]) === "png" ? "image/png" : "image/jpeg");
+        previewKeys.push(k);
+      }
+    }
+    const catDoc = await db.meta.findOne({ _id: "categories" });
+    const set = {
+      title, description: String(fields.description || "").trim().slice(0, 4000),
+      resourceType: fields.resourceType, grade: fields.grade, subject: String(fields.subject || "").trim().slice(0, 60),
+      category: fields.category && (catDoc?.list || []).includes(fields.category) ? fields.category : null,
+      language: fields.language || "English", tags: cleanTags(fields.tags),
+      pages: Number(fields.pages) > 0 ? Math.round(Number(fields.pages)) : null,
+      price, fileKey, fileName: safeFileName(fields.fileName || `${title}.pdf`), fileSize: pdf.length, fileType: "PDF",
+      coverKey, previewKeys, status: "live", updatedAt: Date.now(),
+    };
+    let resource;
+    if (existing) {
+      await db.resources.updateOne({ id }, { $set: set });
+      resource = { ...existing, ...set };
+    } else {
+      resource = {
+        id, kind: "resource", ...set, partnerRef,
+        sellerEmail: seller.email, sellerName: sellerDisplayName(seller),
+        rating: 0, ratingCount: 0, downloads: 0, createdAt: Date.now(),
+      };
+      await db.resources.insertOne(resource);
+      if (onPublished) onPublished(resource);
+    }
+    invalidate();
+    return { created: !existing, resource: publicResource(resource) };
+  }
+
+  return { invalidate, savePartnerResource };
 }
 
 // Count of ratings at each star level (5..1) for one item.
