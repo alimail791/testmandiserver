@@ -30,11 +30,12 @@ export function startTestMandiCrmSync(db) {
 
     const out = [];
     for (const u of users) {
-      if (u.role === "admin" || u.blocked) continue;
+      if (u.role === "admin") continue;
       const s = spend.get(u.email);
       let status = "lead";
       if (u.role === "buyer" && (s || passHolders.has(u.email))) status = "paid";
       if (u.role === "seller" && sellers.has(u.email)) status = "paid";
+      if (u.blocked) status = "churned";
       out.push({
         phone: u.phone,
         name: u.businessName ? `${u.name} (${u.businessName})` : u.name,
