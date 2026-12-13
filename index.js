@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { startTestMandiCrmSync } from "./crm.js";
 import express from "express";
 import cors from "cors";
 import crypto from "crypto";
@@ -2067,4 +2068,5 @@ const PORT = process.env.PORT || 4000;
 app.listen(PORT, () => {
   console.log(`TestMandi API listening on http://localhost:${PORT}`);
   startInactivityScheduler();
+  try { startTestMandiCrmSync(db); } catch (e) { console.error("CRM sync start failed:", e.message); }
 });
