@@ -183,6 +183,9 @@ function generateReferralCode(name) {
 
 const AD_COST_HOMEPAGE = 500;
 const AD_COST_CATEGORY = 200;
+// Featured test listing (Dec 2026): a seller pays to show one test first in the catalogue for a week.
+const FEATURE_PRICE = Number(process.env.FEATURE_PRICE) || 299;
+const FEATURE_DAYS = 7;
 // Advertiser refer & earn: an advertiser whose referred advertiser pays for
 // their first ad gets one free ad (up to this many days; longer ads pay only
 // for the extra days).
@@ -658,7 +661,10 @@ async function buildPublicTestList() {
     },
     { $project: { _id: 0, questions: 0, partnerRef: 0 } },
   ], { allowDiskUse: true }).toArray();
-  return rows.map(({ coverKey, ...t }) => ({ ...t, hasCover: !!coverKey, topics: (t.topics || []).map((x) => (typeof x === "string" ? x.trim() : "")).filter(Boolean) }));
+  const now = Date.now();
+  const list = rows.map(({ coverKey, ...t }) => ({ ...t, featured: (t.featuredUntil || 0) > now, hasCover: !!coverKey, topics: (t.topics || []).map((x) => (typeof x === "string" ? x.trim() : "")).filter(Boolean) }));
+  // Featured tests (paid by sellers) come first; the order is otherwise unchanged.
+  return list.filter((t) => t.featured).concat(list.filter((t) => !t.featured));
 }
 
 function refreshTestList() {
@@ -1130,6 +1136,12 @@ app.post("/api/checkout/create-order", auth, authLimiter, async (req, res) => {
       couponId = coupon.id;
       amount = Math.round(amount * (1 - coupon.discountPercent / 100));
     }
+  } else if (kind === "feature") {
+    if (req.user.role !== "seller") return res.status(403).json({ error: "Only seller accounts can feature a test." });
+    const test = await db.tests.findOne({ id: itemId, sellerEmail: req.user.email });
+    if (!test) return res.status(404).json({ error: "Test not found in your account." });
+    amount = FEATURE_PRICE;
+    description = `Featured listing for 7 days: ${test.title}`;
   } else if (kind === "pass") {
     if (req.user.role !== "buyer") return res.status(403).json({ error: "Only buyer accounts can purchase an all-access pass." });
     const pass = await db.allAccessPasses.findOne({ id: itemId });
@@ -1208,6 +1220,15 @@ async function completeCheckout(pending, buyerEmail, paymentId) {
   }
 
   let result;
+  if (pending.kind === "feature") {
+    // Featured week stacks on top of a week still running.
+    const test = await db.tests.findOne({ id: pending.itemId });
+    const base = test && (test.featuredUntil || 0) > Date.now() ? test.featuredUntil : Date.now();
+    const featuredUntil = base + FEATURE_DAYS * 86400000;
+    await db.tests.updateOne({ id: pending.itemId }, { $set: { featuredUntil } });
+    refreshTestList().catch(() => {});
+    return { featured: { testId: pending.itemId, featuredUntil } };
+  }
   if (pending.kind === "ad") {
     const advertiser = await db.users.findOne({ email: buyerEmail });
     const ad = {
